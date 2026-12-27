@@ -94,6 +94,10 @@ jobs:
                   this.onPermissionGranted = onPermissionGranted;
               }
 
+              private SharedPreferences prefs() {
+                  return activity.getSharedPreferences("SwipeCleanPrefs", Activity.MODE_PRIVATE);
+              }
+
               @JavascriptInterface
               public void requestPhotoPermission() {
                   final String perm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -180,18 +184,27 @@ jobs:
 
               @JavascriptInterface
               public void markKept(String id, boolean remove) {
-                  SharedPreferences prefs = activity.getSharedPreferences("SwipeCleanPrefs", Activity.MODE_PRIVATE);
-                  Set<String> set = new HashSet<>(prefs.getStringSet("kept_ids", new HashSet<>()));
+                  SharedPreferences sp = prefs();
+                  Set<String> set = new HashSet<>(sp.getStringSet("kept_ids", new HashSet<>()));
                   if (remove) set.remove(id);
                   else set.add(id);
-                  prefs.edit().putStringSet("kept_ids", set).apply();
+                  sp.edit().putStringSet("kept_ids", set).apply();
               }
 
               @JavascriptInterface
               public String getKeptIds() {
-                  SharedPreferences prefs = activity.getSharedPreferences("SwipeCleanPrefs", Activity.MODE_PRIVATE);
-                  Set<String> set = prefs.getStringSet("kept_ids", new HashSet<>());
+                  Set<String> set = prefs().getStringSet("kept_ids", new HashSet<>());
                   return new JSONArray(set).toString();
+              }
+
+              @JavascriptInterface
+              public void setScanCursor(int cursor) {
+                  prefs().edit().putInt("scan_cursor", Math.max(0, cursor)).apply();
+              }
+
+              @JavascriptInterface
+              public int getScanCursor() {
+                  return prefs().getInt("scan_cursor", 0);
               }
 
               @JavascriptInterface
