@@ -65,14 +65,20 @@ jobs:
           import android.content.IntentSender;
           import android.content.pm.PackageManager;
           import android.database.Cursor;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
           import android.net.Uri;
           import android.os.Build;
           import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.util.Size;
           import android.webkit.JavascriptInterface;
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
           import org.json.JSONArray;
           import org.json.JSONObject;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
           import java.util.ArrayList;
           import java.util.List;
 
@@ -100,6 +106,32 @@ jobs:
               }
 
               @JavascriptInterface
+              public String getPhotoBase64(String idStr) {
+                  try {
+                      long id = Long.parseLong(idStr);
+                      Uri uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
+                      Bitmap bmp = null;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          try {
+                              bmp = activity.getContentResolver().loadThumbnail(uri, new Size(720, 720), null);
+                          } catch (Exception ignored) {
+                          }
+                      }
+                      if (bmp == null) {
+                          try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+                              if (in != null) bmp = BitmapFactory.decodeStream(in);
+                          }
+                      }
+                      if (bmp == null) return "";
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      bmp.compress(Bitmap.CompressFormat.JPEG, 75, out);
+                      return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                  } catch (Exception e) {
+                      return "";
+                  }
+              }
+
+              @JavascriptInterface
               public String listAllPhotos(int limit) {
                   JSONArray arr = new JSONArray();
                   ContentResolver resolver = activity.getContentResolver();
@@ -120,10 +152,8 @@ jobs:
                       int count = 0;
                       while (cursor.moveToNext() && count < limit) {
                           long id = cursor.getLong(idCol);
-                          Uri contentUri = ContentUris.withAppendedId(collection, id);
                           JSONObject obj = new JSONObject();
                           obj.put("id", String.valueOf(id));
-                          obj.put("uri", contentUri.toString());
                           String name = cursor.getString(nameCol);
                           String bucket = cursor.getString(bucketCol);
                           obj.put("name", name != null ? name : ("IMG_" + id));
@@ -176,7 +206,7 @@ jobs:
           cat << 'JAVAEOF' > "$PKG_DIR/MainActivity.java"
           package com.sarvesh.swipeclean;
 
-          import android.os.Bundle;
+          import android.content.Intent;
           import android.webkit.WebView;
           import com.getcapacitor.BridgeActivity;
 
@@ -214,6 +244,17 @@ jobs:
                               webView.evaluateJavascript("window.onNativePermissionGranted && window.onNativePermissionGranted()", null)
                           );
                       }
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == 2002 && getBridge() != null && getBridge().getWebView() != null) {
+                      WebView webView = getBridge().getWebView();
+                      webView.post(() ->
+                          webView.evaluateJavascript("window.onNativeDeleteFinished && window.onNativeDeleteFinished()", null)
+                      );
                   }
               }
           }
