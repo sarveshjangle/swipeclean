@@ -9,10 +9,10 @@
     body { font-family: system-ui, sans-serif; background: #0f0f11; color: #fff; margin: 0; padding: 16px; }
     .app { max-width: 440px; margin: 0 auto; }
     .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; }
-    .pill { background: #1e1e24; padding: 8px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+    .pill { background: #1e1e24; padding: 8px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: #fff; border: 0; }
     .card { background: #18181d; border-radius: 18px; padding: 14px; border: 1px solid #2a2a33; }
     img { width: 100%; height: 290px; object-fit: cover; border-radius: 12px; background: #26262e; display: block; }
-    .meta { display: flex; justify-content: space-between; margin-top: 10px; font-size: 13px; color: #b8b8c4; }
+    .meta { display: flex; justify-content: space-between; margin-top: 10px; font-size: 13px; color: #b8b8c4; gap: 8px; }
     .controls { display: flex; gap: 10px; margin-top: 14px; }
     button { border: 0; border-radius: 12px; padding: 13px 14px; font-size: 15px; font-weight: 700; color: #fff; cursor: pointer; }
     .del { background: #dc2626; flex: 1; }
@@ -34,12 +34,12 @@
     <div class="top">
       <h2 style="margin:0;">SwipeClean</h2>
       <div style="display:flex;gap:8px;">
-        <button class="pill" style="border:0;color:#fff;" onclick="loadDevicePhotos()">Load Gallery</button>
+        <button class="pill" onclick="loadAllPhotos()">Load All Photos</button>
         <span class="pill" id="cartBadge">Cart: 0</span>
       </div>
     </div>
 
-    <div class="card" id="deckCard">
+    <div class="card">
       <img id="photo" alt="Photo to review" />
       <div class="meta">
         <span id="caption">Loading...</span>
@@ -64,62 +64,81 @@
         </div>
       </div>
       <div id="cartList"></div>
-      <div class="status" id="status">Queue mode active: each photo appears once.</div>
+      <div class="status" id="status">Tap "Load All Photos" to scan device MediaStore.</div>
     </div>
   </div>
 
   <script>
     const fallbackPhotos = [
-      { id: '1', name: 'WA-IMG-001.jpg', url: 'https://picsum.photos/seed/wa1/600/400', sizeMB: 1.4, native: false },
-      { id: '2', name: 'WA-IMG-002.jpg', url: 'https://picsum.photos/seed/wa2/600/400', sizeMB: 2.1, native: false },
-      { id: '3', name: 'WA-IMG-003.jpg', url: 'https://picsum.photos/seed/wa3/600/400', sizeMB: 0.9, native: false },
-      { id: '4', name: 'WA-IMG-004.jpg', url: 'https://picsum.photos/seed/wa4/600/400', sizeMB: 1.8, native: false },
-      { id: '5', name: 'WA-IMG-005.jpg', url: 'https://picsum.photos/seed/wa5/600/400', sizeMB: 3.2, native: false },
-      { id: '6', name: 'WA-IMG-006.jpg', url: 'https://picsum.photos/seed/wa6/600/400', sizeMB: 1.1, native: false }
+      { id: 's1', name: 'Sample-1.jpg', folder: 'Demo', uri: 'https://picsum.photos/seed/wa1/600/400', sizeMB: 1.4, native: false },
+      { id: 's2', name: 'Sample-2.jpg', folder: 'Demo', uri: 'https://picsum.photos/seed/wa2/600/400', sizeMB: 2.1, native: false }
     ];
 
     let queue = [...fallbackPhotos];
-    const kept = [];
     const cart = new Map();
     const history = [];
 
-    function currentPhoto() {
-      return queue[0] || null;
+    function setStatus(msg) { document.getElementById('status').textContent = msg; }
+    function currentPhoto() { return queue[0] || null; }
+
+    function loadAllPhotos() {
+      const native = window.SwipeCleanNative;
+      if (!native) {
+        setStatus('Preview mode: native Android bridge not present.');
+        return;
+      }
+      native.requestPhotoPermission();
+      pullFromNative();
     }
 
-    function setStatus(msg) {
-      document.getElementById('status').textContent = msg;
+    function pullFromNative() {
+      const native = window.SwipeCleanNative;
+      if (!native) return;
+      try {
+        const raw = native.listAllPhotos(500);
+        const rows = JSON.parse(raw || '[]');
+        if (!rows.length) {
+          setStatus('Permission requested or 0 images found in MediaStore.');
+          return;
+        }
+        queue = rows.map(r => ({
+          id: r.id,
+          name: r.name,
+          folder: r.folder,
+          uri: r.uri,
+          sizeMB: Number(((r.sizeBytes || 0) / (1024 * 1024)).toFixed(1)),
+          native: true
+        }));
+        cart.clear();
+        history.length = 0;
+        setStatus(`Loaded ${queue.length} device photos (all folders).`);
+        render();
+      } catch (e) {
+        setStatus('Failed reading MediaStore: ' + e.message);
+      }
     }
+
+    window.onNativePermissionGranted = () => {
+      setStatus('Photo permission granted—loading all photos...');
+      pullFromNative();
+    };
 
     function decide(action) {
       const photo = currentPhoto();
       if (!photo) return;
       queue.shift();
       history.push({ action, photo });
-      if (action === 'delete') {
-        cart.set(photo.id, photo);
-        setStatus(`Queued ${photo.name} in Delete Cart.`);
-      } else {
-        kept.push(photo);
-        setStatus(`Kept ${photo.name}.`);
-      }
+      if (action === 'delete') cart.set(photo.id, photo);
+      setStatus(`${action === 'delete' ? 'Queued' : 'Kept'} ${photo.name}`);
       render();
     }
 
     function undo() {
       const last = history.pop();
-      if (!last) {
-        setStatus('Nothing to undo.');
-        return;
-      }
-      if (last.action === 'delete') {
-        cart.delete(last.photo.id);
-      } else {
-        const i = kept.findIndex(p => p.id === last.photo.id);
-        if (i !== -1) kept.splice(i, 1);
-      }
+      if (!last) return;
+      if (last.action === 'delete') cart.delete(last.photo.id);
       queue.unshift(last.photo);
-      setStatus(`Undid ${last.action} for ${last.photo.name}.`);
+      setStatus(`Undid ${last.action} for ${last.photo.name}`);
       render();
     }
 
@@ -128,134 +147,66 @@
       if (!photo) return;
       cart.delete(id);
       queue.unshift(photo);
-      setStatus(`Rescued ${photo.name} back to deck.`);
       render();
     }
 
     function clearCart() {
-      const rescued = Array.from(cart.values());
+      queue = [...Array.from(cart.values()), ...queue];
       cart.clear();
-      queue = [...rescued, ...queue];
-      setStatus('Cleared Delete Cart and returned photos to deck.');
       render();
     }
 
-    async function confirmDeleteCart() {
-      if (cart.size === 0) {
-        setStatus('Delete Cart is already empty.');
-        return;
-      }
+    function confirmDeleteCart() {
+      if (cart.size === 0) return setStatus('Delete Cart is empty.');
       const items = Array.from(cart.values());
-      const nativeItems = items.filter(i => i.native && i.path);
+      const nativeItems = items.filter(i => i.native);
+      const native = window.SwipeCleanNative;
 
-      if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem && nativeItems.length > 0) {
-        const { Filesystem } = window.Capacitor.Plugins;
-        let deletedCount = 0;
-        for (const item of nativeItems) {
-          try {
-            await Filesystem.deleteFile({ path: item.path });
-            deletedCount++;
-          } catch (e) {
-            console.error(e);
-          }
+      if (native && nativeItems.length > 0) {
+        const result = native.deletePhotos(JSON.stringify(nativeItems.map(i => i.id)));
+        if (result.startsWith('PENDING_CONFIRM')) {
+          setStatus('Confirm deletion in the Android system dialog...');
+        } else {
+          setStatus(`Native delete result: ${result}`);
         }
         cart.clear();
         render();
-        setStatus(`Deleted ${deletedCount} of ${nativeItems.length} real files.`);
         return;
       }
 
       cart.clear();
       render();
-      setStatus(`Removed ${items.length} sample item(s) from cart (no native file path in preview).`);
-    }
-
-    async function loadDevicePhotos() {
-      const fs = window.Capacitor?.Plugins?.Filesystem;
-      if (!fs) {
-        setStatus('Native Filesystem plugin not detected; staying on sample queue.');
-        return;
-      }
-      try {
-        await fs.requestPermissions();
-        const dirs = ['DCIM/Camera', 'Pictures/Screenshots', 'Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images'];
-        const found = [];
-        for (const dir of dirs) {
-          try {
-            const res = await fs.readdir({ path: dir, directory: 'EXTERNAL_STORAGE' });
-            for (const f of res.files || []) {
-              if (/\.(jpe?g|png|webp)$/i.test(f.name)) {
-                const uri = await fs.getUri({ path: `${dir}/${f.name}`, directory: 'EXTERNAL_STORAGE' });
-                found.push({
-                  id: uri.uri,
-                  name: f.name,
-                  path: `${dir}/${f.name}`,
-                  url: window.Capacitor.convertFileSrc(uri.uri),
-                  sizeMB: Number(((f.size || 0) / (1024 * 1024)).toFixed(1)) || 1.0,
-                  native: true
-                });
-              }
-            }
-          } catch (_) {}
-        }
-        if (found.length === 0) {
-          setStatus('No readable images found in standard DCIM/WhatsApp paths.');
-          return;
-        }
-        queue = found;
-        history.length = 0;
-        cart.clear();
-        setStatus(`Loaded ${found.length} gallery/WhatsApp photos.`);
-        render();
-      } catch (err) {
-        setStatus(`Permission or scan error: ${err.message || err}`);
-      }
+      setStatus(`Cleared ${items.length} demo item(s) from cart.`);
     }
 
     function render() {
       const photo = currentPhoto();
       const img = document.getElementById('photo');
-      const caption = document.getElementById('caption');
-      const progress = document.getElementById('progress');
-      const delBtn = document.getElementById('delBtn');
-      const keepBtn = document.getElementById('keepBtn');
-
       if (photo) {
-        img.src = photo.url;
-        caption.textContent = `${photo.name} (${photo.sizeMB} MB)`;
-        progress.textContent = `${queue.length} left`;
-        delBtn.disabled = false;
-        keepBtn.disabled = false;
+        img.src = photo.uri;
+        document.getElementById('caption').textContent = `[${photo.folder}] ${photo.name} (${photo.sizeMB} MB)`;
+        document.getElementById('progress').textContent = `${queue.length} left`;
+        document.getElementById('delBtn').disabled = false;
+        document.getElementById('keepBtn').disabled = false;
       } else {
         img.removeAttribute('src');
-        caption.textContent = 'Deck finished';
-        progress.textContent = '0 left';
-        delBtn.disabled = true;
-        keepBtn.disabled = true;
+        document.getElementById('caption').textContent = 'All photos reviewed';
+        document.getElementById('progress').textContent = '0 left';
+        document.getElementById('delBtn').disabled = true;
+        document.getElementById('keepBtn').disabled = true;
       }
-
       document.getElementById('undoBtn').disabled = history.length === 0;
 
       const cartArr = Array.from(cart.values());
-      const totalMB = cartArr.reduce((sum, p) => sum + (p.sizeMB || 0), 0).toFixed(1);
       document.getElementById('cartBadge').textContent = `Cart: ${cartArr.length}`;
-      document.getElementById('cartSummary').textContent = `${cartArr.length} photos queued · ~${totalMB} MB`;
-
-      const list = document.getElementById('cartList');
-      if (cartArr.length === 0) {
-        list.innerHTML = '<div style="font-size:13px;color:#8e8e9a;">Cart is empty.</div>';
-      } else {
-        list.innerHTML = cartArr.map(p => `
-          <div class="cart-item">
-            <img src="${p.url}" alt="${p.name}" />
-            <div class="cart-name">${p.name}</div>
-            <button class="btn-sm" onclick="rescuePhoto('${p.id.replace(/'/g, "\\'")}')">Rescue</button>
-          </div>
-        `).join('');
-      }
+      document.getElementById('cartSummary').textContent = `${cartArr.length} photos queued`;
+      document.getElementById('cartList').innerHTML = cartArr.length
+        ? cartArr.map(p => `<div class="cart-item"><img src="${p.uri}" alt="${p.name}" /><div class="cart-name">${p.name}</div><button class="btn-sm" onclick="rescuePhoto('${p.id}')">Rescue</button></div>`).join('')
+        : '<div style="font-size:13px;color:#8e8e9a;">Cart is empty.</div>';
     }
 
     render();
+    if (window.SwipeCleanNative) loadAllPhotos();
   </script>
 </body>
 </html>
