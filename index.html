@@ -8,7 +8,7 @@
     * { box-sizing: border-box; }
     body { font-family: system-ui, sans-serif; background: #0f0f11; color: #fff; margin: 0; padding: 16px; }
     .app { max-width: 440px; margin: 0 auto; }
-    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap; }
     .pill { background: #1e1e24; padding: 8px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: #fff; border: 0; }
     .card { background: #18181d; border-radius: 18px; padding: 14px; border: 1px solid #2a2a33; }
     img { width: 100%; height: 290px; object-fit: cover; border-radius: 12px; background: #26262e; display: block; }
@@ -33,8 +33,9 @@
   <div class="app">
     <div class="top">
       <h2 style="margin:0;">SwipeClean</h2>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="pill" onclick="loadAllPhotos(150)">Load Batch</button>
+        <button class="pill" onclick="resetKept()">Reset Kept</button>
         <span class="pill" id="cartBadge">Cart: 0</span>
       </div>
     </div>
@@ -69,14 +70,27 @@
   </div>
 
   <script>
+    const STORAGE_KEY = 'swipeclean_kept_ids_v1';
     const fallbackPhotos = [
       { id: 's1', name: 'Sample-1.jpg', folder: 'Demo', src: 'https://picsum.photos/seed/wa1/600/400', sizeMB: 1.4, native: false }
     ];
 
+    let keptIds = new Set(JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'));
     let queue = [...fallbackPhotos];
     const cart = new Map();
     const history = [];
     const thumbCache = new Map();
+
+    function saveKept() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(keptIds)));
+    }
+
+    function resetKept() {
+      keptIds.clear();
+      saveKept();
+      setStatus('Cleared saved Kept history.');
+      if (window.SwipeCleanNative) pullFromNative(150);
+    }
 
     function setStatus(msg) { document.getElementById('status').textContent = msg; }
     function currentPhoto() { return queue[0] || null; }
@@ -116,8 +130,9 @@
           setStatus('Permission requested or 0 images found.');
           return;
         }
-        queue = rows.map(r => ({
-          id: r.id,
+        const filtered = rows.filter(r => !keptIds.has(String(r.id)));
+        queue = filtered.map(r => ({
+          id: String(r.id),
           name: r.name,
           folder: r.folder,
           sizeMB: Number(((r.sizeBytes || 0) / (1024 * 1024)).toFixed(1)),
@@ -126,7 +141,7 @@
         cart.clear();
         history.length = 0;
         thumbCache.clear();
-        setStatus(`Loaded ${queue.length} device photos.`);
+        setStatus(`Loaded ${queue.length} unreviewed photos (${keptIds.size} kept skipped).`);
         render();
       } catch (e) {
         setStatus('Failed reading MediaStore: ' + e.message);
@@ -135,7 +150,7 @@
 
     window.onNativePermissionGranted = () => pullFromNative(150);
     window.onNativeDeleteFinished = () => {
-      setStatus('System delete finished—refreshing queue...');
+      setStatus('Delete finished—refreshing unreviewed queue...');
       pullFromNative(150);
     };
 
@@ -144,7 +159,12 @@
       if (!photo) return;
       queue.shift();
       history.push({ action, photo });
-      if (action === 'delete') cart.set(photo.id, photo);
+      if (action === 'delete') {
+        cart.set(photo.id, photo);
+      } else {
+        keptIds.add(photo.id);
+        saveKept();
+      }
       setStatus(`${action === 'delete' ? 'Queued' : 'Kept'} ${photo.name}`);
       render();
     }
@@ -152,7 +172,12 @@
     function undo() {
       const last = history.pop();
       if (!last) return;
-      if (last.action === 'delete') cart.delete(last.photo.id);
+      if (last.action === 'delete') {
+        cart.delete(last.photo.id);
+      } else {
+        keptIds.delete(last.photo.id);
+        saveKept();
+      }
       queue.unshift(last.photo);
       render();
     }
@@ -204,7 +229,7 @@
         document.getElementById('keepBtn').disabled = false;
       } else {
         img.removeAttribute('src');
-        document.getElementById('caption').textContent = 'Batch complete — tap Load Batch for more';
+        document.getElementById('caption').textContent = 'Batch complete — tap Load Batch or Reset Kept';
         document.getElementById('progress').textContent = '0 left';
         document.getElementById('delBtn').disabled = true;
         document.getElementById('keepBtn').disabled = true;
