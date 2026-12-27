@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SwipeClean</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #111; color: #fff; margin: 0; padding: 20px; text-align: center; }
+    .card { max-width: 420px; margin: 20px auto; background: #1c1c1e; border-radius: 18px; padding: 16px; }
+    img { width: 100%; height: 280px; object-fit: cover; border-radius: 12px; background: #2c2c2e; }
+    .controls { display: flex; gap: 12px; justify-content: center; margin-top: 16px; }
+    button { border: 0; border-radius: 12px; padding: 14px 20px; font-size: 16px; font-weight: 700; color: #fff; cursor: pointer; }
+    .del { background: #e53935; flex: 1; }
+    .keep { background: #2e7d32; flex: 1; }
+    .undo { background: #3a3a3c; }
+    .bar { max-width: 420px; margin: 0 auto 12px; display: flex; justify-content: space-between; font-size: 14px; color: #d1d1d6; }
+    .cart { max-width: 420px; margin: 16px auto; background: #1c1c1e; border-radius: 14px; padding: 14px; text-align: left; }
+  </style>
+</head>
+<body>
+  <h2>SwipeClean</h2>
+  <div class="bar">
+    <span id="progress">Photo 1 / 6</span>
+    <span id="cartCount">Delete Cart: 0</span>
+  </div>
+  <div class="card">
+    <img id="photo" alt="Gallery photo" />
+    <p id="caption">Sample photo</p>
+    <div class="controls">
+      <button class="del" onclick="decide('delete')">✕ Delete</button>
+      <button class="undo" onclick="undo()">Undo</button>
+      <button class="keep" onclick="decide('keep')">✓ Keep</button>
+    </div>
+  </div>
+  <div class="cart">
+    <strong>Delete Cart</strong>
+    <ul id="cartList"></ul>
+  </div>
+  <script>
+    const samples = [
+      { name: 'WA-IMG-001.jpg', url: 'https://picsum.photos/seed/wa1/600/400' },
+      { name: 'WA-IMG-002.jpg', url: 'https://picsum.photos/seed/wa2/600/400' },
+      { name: 'WA-IMG-003.jpg', url: 'https://picsum.photos/seed/wa3/600/400' },
+      { name: 'WA-IMG-004.jpg', url: 'https://picsum.photos/seed/wa4/600/400' },
+      { name: 'WA-IMG-005.jpg', url: 'https://picsum.photos/seed/wa5/600/400' },
+      { name: 'WA-IMG-006.jpg', url: 'https://picsum.photos/seed/wa6/600/400' }
+    ];
+    let idx = 0;
+    const history = [];
+    const cart = [];
+    function render() {
+      const item = samples[idx % samples.length];
+      document.getElementById('photo').src = item.url;
+      document.getElementById('caption').textContent = item.name;
+      document.getElementById('progress').textContent = `Photo ${(idx % samples.length) + 1} / ${samples.length}`;
+      document.getElementById('cartCount').textContent = `Delete Cart: ${cart.length}`;
+      document.getElementById('cartList').innerHTML = cart.map(c => `<li>${c.name}</li>`).join('') || '<li>Empty</li>';
+    }
+    function decide(action) {
+      const item = samples[idx % samples.length];
+      history.push({ idx, action, item });
+      if (action === 'delete') cart.push(item);
+      idx++;
+      render();
+    }
+    function undo() {
+      const last = history.pop();
+      if (!last) return;
+      idx = last.idx;
+      if (last.action === 'delete') cart.pop();
+      render();
+    }
+    render();
+  </script>
+</body>
+</html>
