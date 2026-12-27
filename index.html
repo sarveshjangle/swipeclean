@@ -2,23 +2,28 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <title>SwipeClean</title>
   <style>
     * { box-sizing: border-box; }
-    body { font-family: system-ui, sans-serif; background: #0f0f11; color: #fff; margin: 0; padding: 16px; }
+    body { font-family: system-ui, sans-serif; background: #0f0f11; color: #fff; margin: 0; padding: 14px; touch-action: pan-y; }
     .app { max-width: 440px; margin: 0 auto; }
-    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; }
     .pill { background: #1e1e24; padding: 8px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: #fff; border: 0; }
-    .card { background: #18181d; border-radius: 18px; padding: 14px; border: 1px solid #2a2a33; }
-    img { width: 100%; height: 290px; object-fit: cover; border-radius: 12px; background: #26262e; display: block; }
+    .stage { position: relative; background: #18181d; border-radius: 20px; padding: 12px; border: 1px solid #2a2a33; overflow: hidden; }
+    .card { position: relative; border-radius: 14px; background: #202028; transition: transform 0.16s ease-out, opacity 0.16s ease-out; touch-action: none; user-select: none; }
+    .card.dragging { transition: none; }
+    .stamp { position: absolute; top: 16px; padding: 6px 12px; border-radius: 8px; font-weight: 800; font-size: 15px; letter-spacing: 0.06em; opacity: 0; pointer-events: none; border: 2px solid; }
+    .stamp.keep { left: 16px; color: #4ade80; border-color: #4ade80; background: rgba(22, 163, 74, 0.18); }
+    .stamp.del { right: 16px; color: #f87171; border-color: #f87171; background: rgba(220, 38, 38, 0.18); }
+    img { width: 100%; height: 340px; object-fit: cover; border-radius: 14px; background: #26262e; display: block; pointer-events: none; }
     .meta { display: flex; justify-content: space-between; margin-top: 10px; font-size: 13px; color: #b8b8c4; gap: 8px; }
-    .controls { display: flex; gap: 10px; margin-top: 14px; }
+    .controls { display: flex; gap: 10px; margin-top: 12px; }
     button { border: 0; border-radius: 12px; padding: 13px 14px; font-size: 15px; font-weight: 700; color: #fff; cursor: pointer; }
     .del { background: #dc2626; flex: 1; }
     .keep { background: #16a34a; flex: 1; }
     .undo { background: #32323c; }
-    .cart { margin-top: 16px; background: #18181d; border-radius: 18px; padding: 14px; border: 1px solid #2a2a33; }
+    .cart { margin-top: 14px; background: #18181d; border-radius: 18px; padding: 14px; border: 1px solid #2a2a33; }
     .cart-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
     .cart-actions { display: flex; gap: 8px; }
     .btn-sm { padding: 8px 10px; font-size: 12px; border-radius: 10px; background: #2c2c36; }
@@ -26,23 +31,27 @@
     .cart-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px; border-radius: 12px; background: #222229; margin-bottom: 8px; }
     .cart-item img { width: 48px; height: 48px; border-radius: 8px; flex-shrink: 0; }
     .cart-name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .status { margin-top: 10px; font-size: 13px; color: #a1a1aa; min-height: 18px; }
+    .status { margin-top: 10px; font-size: 12px; color: #a1a1aa; min-height: 18px; }
   </style>
 </head>
 <body>
   <div class="app">
     <div class="top">
       <h2 style="margin:0;">SwipeClean</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="pill" onclick="loadNextBatch(150)">Next Batch</button>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span class="pill" id="statsPill">0 kept</span>
         <span class="pill" id="cartBadge">Cart: 0</span>
       </div>
     </div>
 
-    <div class="card">
-      <img id="photo" alt="Photo to review" />
+    <div class="stage">
+      <div class="card" id="swipeCard">
+        <div class="stamp keep" id="keepStamp">KEEP</div>
+        <div class="stamp del" id="delStamp">DELETE</div>
+        <img id="photo" alt="Photo to review" />
+      </div>
       <div class="meta">
-        <span id="caption">Loading...</span>
+        <span id="caption">Loading live stream...</span>
         <span id="progress">0 left</span>
       </div>
       <div class="controls">
@@ -70,22 +79,33 @@
 
   <script>
     const KEPT_KEY = 'swipeclean_kept_ids_v1';
-    const OFFSET_KEY = 'swipeclean_cursor_offset_v1';
+    const CURSOR_KEY = 'swipeclean_scan_cursor_v1';
+    const CHUNK_SIZE = 40;
+    const REFILL_THRESHOLD = 10;
+
     const fallbackPhotos = [
       { id: 's1', name: 'Sample-1.jpg', folder: 'Demo', src: 'https://picsum.photos/seed/wa1/600/400', sizeMB: 1.4, native: false }
     ];
 
-    let cursorOffset = Number(localStorage.getItem(OFFSET_KEY) || '0') || 0;
     let queue = [...fallbackPhotos];
+    const seenIds = new Set();
     const cart = new Map();
     const history = [];
     const thumbCache = new Map();
+    let loadingStream = false;
+    let reachedEnd = false;
+
+    function nativeBridge() { return window.SwipeCleanNative || null; }
+    function setStatus(msg) { document.getElementById('status').textContent = msg; }
+    function currentPhoto() { return queue[0] || null; }
 
     function loadKeptSet() {
-      const native = window.SwipeCleanNative;
-      if (native && native.getKeptIds) {
+      const n = nativeBridge();
+      if (n && n.getKeptIds) {
         try {
-          return new Set(JSON.parse(native.getKeptIds() || '[]').map(String));
+          const parsed = JSON.parse(n.getKeptIds() || '[]').map(String);
+          localStorage.setItem(KEPT_KEY, JSON.stringify(parsed));
+          return new Set(parsed);
         } catch (_) {}
       }
       return new Set(JSON.parse(localStorage.getItem(KEPT_KEY) || '[]').map(String));
@@ -93,29 +113,40 @@
 
     let keptIds = loadKeptSet();
 
+    function getScanCursor() {
+      const n = nativeBridge();
+      if (n && n.getScanCursor) {
+        try { return Math.max(0, Number(n.getScanCursor()) || 0); } catch (_) {}
+      }
+      return Math.max(0, Number(localStorage.getItem(CURSOR_KEY) || '0') || 0);
+    }
+
+    function setScanCursor(val) {
+      const safe = Math.max(0, Number(val) || 0);
+      localStorage.setItem(CURSOR_KEY, String(safe));
+      const n = nativeBridge();
+      if (n && n.setScanCursor) {
+        try { n.setScanCursor(safe); } catch (_) {}
+      }
+    }
+
     function persistKept(id, remove = false) {
       const sid = String(id);
-      const native = window.SwipeCleanNative;
-      if (native && native.markKept) native.markKept(sid, !!remove);
+      const n = nativeBridge();
+      if (n && n.markKept) {
+        try { n.markKept(sid, !!remove); } catch (_) {}
+      }
       if (remove) keptIds.delete(sid);
       else keptIds.add(sid);
       localStorage.setItem(KEPT_KEY, JSON.stringify(Array.from(keptIds)));
     }
 
-    function saveOffset(val) {
-      cursorOffset = Math.max(0, Number(val) || 0);
-      localStorage.setItem(OFFSET_KEY, String(cursorOffset));
-    }
-
-    function setStatus(msg) { document.getElementById('status').textContent = msg; }
-    function currentPhoto() { return queue[0] || null; }
-
     function getPhotoSrc(photo) {
       if (!photo.native) return photo.src;
       if (thumbCache.has(photo.id)) return thumbCache.get(photo.id);
-      const native = window.SwipeCleanNative;
-      if (native && native.getPhotoBase64) {
-        const b64 = native.getPhotoBase64(photo.id);
+      const n = nativeBridge();
+      if (n && n.getPhotoBase64) {
+        const b64 = n.getPhotoBase64(photo.id);
         if (b64 && b64.length > 32) {
           const url = 'data:image/jpeg;base64,' + b64;
           thumbCache.set(photo.id, url);
@@ -125,91 +156,140 @@
       return '';
     }
 
-    function fetchSlice(limit, offset) {
-      const native = window.SwipeCleanNative;
-      if (!native) return [];
-      if (native.listAllPhotos.length >= 2) {
-        return JSON.parse(native.listAllPhotos(limit, offset) || '[]');
+    function prefetchUpcoming() {
+      const n = nativeBridge();
+      if (!n || !n.getPhotoBase64) return;
+      for (let i = 0; i < Math.min(3, queue.length); i++) {
+        const p = queue[i];
+        if (p && p.native && !thumbCache.has(p.id)) {
+          getPhotoSrc(p);
+        }
       }
-      const all = JSON.parse(native.listAllPhotos(limit + offset) || '[]');
+    }
+
+    function fetchSlice(limit, offset) {
+      const n = nativeBridge();
+      if (!n) return [];
+      if (n.listAllPhotos.length >= 2) {
+        return JSON.parse(n.listAllPhotos(limit, offset) || '[]');
+      }
+      const all = JSON.parse(n.listAllPhotos(limit + offset) || '[]');
       return all.slice(offset, offset + limit);
     }
 
-    function loadNextBatch(limit = 150) {
-      const native = window.SwipeCleanNative;
-      if (!native) {
-        setStatus('Preview mode: native bridge not detected.');
-        return;
-      }
-      native.requestPhotoPermission();
-      pullFromNative(limit, false);
-    }
-
-    function pullFromNative(limit = 150, keepCurrentOffset = true) {
-      const native = window.SwipeCleanNative;
-      if (!native) return;
+    function refillStream(targetCount = CHUNK_SIZE, resetQueue = false) {
+      const n = nativeBridge();
+      if (!n || loadingStream) return;
+      loadingStream = true;
       try {
         keptIds = loadKeptSet();
-        let offset = keepCurrentOffset ? cursorOffset : cursorOffset;
-        let collected = [];
-        let pagesScanned = 0;
+        if (resetQueue) {
+          queue = [];
+          seenIds.clear();
+          reachedEnd = false;
+        }
+        let cursor = getScanCursor();
+        let added = 0;
+        let pages = 0;
 
-        while (collected.length < limit && pagesScanned < 20) {
-          const rows = fetchSlice(limit, offset);
-          if (!rows.length) break;
-          const unreviewed = rows.filter(r => !keptIds.has(String(r.id)));
-          collected = collected.concat(unreviewed);
-          offset += rows.length;
-          pagesScanned++;
-          if (rows.length < limit) break;
+        while (queue.length < targetCount && pages < 30 && !reachedEnd) {
+          const rows = fetchSlice(CHUNK_SIZE, cursor);
+          if (!rows.length) {
+            reachedEnd = true;
+            break;
+          }
+          cursor += rows.length;
+          setScanCursor(cursor);
+          pages++;
+
+          for (const r of rows) {
+            const id = String(r.id);
+            if (keptIds.has(id) || seenIds.has(id) || cart.has(id)) continue;
+            seenIds.add(id);
+            queue.push({
+              id,
+              name: r.name,
+              folder: r.folder,
+              sizeMB: Number(((r.sizeBytes || 0) / (1024 * 1024)).toFixed(1)),
+              native: true
+            });
+            added++;
+            if (queue.length >= targetCount) break;
+          }
+
+          if (rows.length < CHUNK_SIZE) {
+            reachedEnd = true;
+            break;
+          }
         }
 
-        if (!collected.length && pagesScanned === 0) {
-          setStatus('Permission requested or 0 images found.');
-          return;
+        if (queue.length > 0) {
+          setStatus(`Live stream: ${queue.length} ready • ${keptIds.size} kept skipped • cursor ${cursor}`);
+        } else if (reachedEnd) {
+          setStatus(`All unreviewed photos in gallery cleared (${keptIds.size} kept).`);
+        } else {
+          setStatus('Waiting for photo permission...');
         }
-
-        queue = collected.slice(0, limit).map(r => ({
-          id: String(r.id),
-          name: r.name,
-          folder: r.folder,
-          sizeMB: Number(((r.sizeBytes || 0) / (1024 * 1024)).toFixed(1)),
-          native: true
-        }));
-        saveOffset(offset);
-        cart.clear();
-        history.length = 0;
-        thumbCache.clear();
-        setStatus(`Showing ${queue.length} unreviewed photos (${keptIds.size} kept skipped, cursor ${cursorOffset}).`);
+        prefetchUpcoming();
         render();
       } catch (e) {
-        setStatus('Failed reading MediaStore: ' + e.message);
+        setStatus('Stream error: ' + e.message);
+      } finally {
+        loadingStream = false;
       }
     }
 
-    window.onNativePermissionGranted = () => pullFromNative(150, true);
+    function startLiveStream() {
+      const n = nativeBridge();
+      if (!n) {
+        setStatus('Preview mode: native bridge not detected.');
+        render();
+        return;
+      }
+      n.requestPhotoPermission();
+      refillStream(CHUNK_SIZE, true);
+    }
+
+    window.onNativePermissionGranted = () => refillStream(CHUNK_SIZE, true);
     window.onNativeDeleteFinished = () => {
-      setStatus('Delete finished—refreshing unreviewed queue...');
-      pullFromNative(150, true);
+      setStatus('Deleted from device—keeping your live position.');
+      if (queue.length <= REFILL_THRESHOLD) refillStream(CHUNK_SIZE, false);
+      else render();
     };
 
     function decide(action) {
       const photo = currentPhoto();
       if (!photo) return;
       queue.shift();
+      thumbCache.delete(photo.id);
       history.push({ action, photo });
-      if (action === 'delete') cart.set(photo.id, photo);
-      else persistKept(photo.id, false);
-      setStatus(`${action === 'delete' ? 'Queued' : 'Kept'} ${photo.name}`);
-      render();
+
+      if (action === 'delete') {
+        cart.set(photo.id, photo);
+        setStatus(`Queued ${photo.name} for delete.`);
+      } else {
+        persistKept(photo.id, false);
+        setStatus(`Kept ${photo.name} permanently.`);
+      }
+
+      if (queue.length <= REFILL_THRESHOLD && photo.native) {
+        refillStream(CHUNK_SIZE, false);
+      } else {
+        prefetchUpcoming();
+        render();
+      }
     }
 
     function undo() {
       const last = history.pop();
       if (!last) return;
-      if (last.action === 'delete') cart.delete(last.photo.id);
-      else persistKept(last.photo.id, true);
+      if (last.action === 'delete') {
+        cart.delete(last.photo.id);
+      } else {
+        persistKept(last.photo.id, true);
+      }
       queue.unshift(last.photo);
+      setStatus(`Undid ${last.action} on ${last.photo.name}.`);
       render();
     }
 
@@ -231,15 +311,20 @@
       if (cart.size === 0) return setStatus('Delete Cart is empty.');
       const items = Array.from(cart.values());
       const nativeItems = items.filter(i => i.native);
-      const native = window.SwipeCleanNative;
+      const n = nativeBridge();
 
-      if (native && nativeItems.length > 0) {
-        const result = native.deletePhotos(JSON.stringify(nativeItems.map(i => i.id)));
+      if (n && nativeItems.length > 0) {
+        const ids = nativeItems.map(i => i.id);
+        const result = n.deletePhotos(JSON.stringify(ids));
+        for (const id of ids) {
+          cart.delete(id);
+          seenIds.delete(id);
+        }
         setStatus(result.startsWith('PENDING_CONFIRM')
-          ? 'Approve deletion in the Android dialog...'
+          ? 'Confirm deletion in the Android prompt...'
           : `Delete result: ${result}`);
-        cart.clear();
-        render();
+        if (queue.length <= REFILL_THRESHOLD) refillStream(CHUNK_SIZE, false);
+        else render();
         return;
       }
 
@@ -247,7 +332,57 @@
       render();
     }
 
+    function setupSwipe() {
+      const card = document.getElementById('swipeCard');
+      const keepStamp = document.getElementById('keepStamp');
+      const delStamp = document.getElementById('delStamp');
+      let startX = 0;
+      let currentX = 0;
+      let dragging = false;
+
+      card.addEventListener('pointerdown', (e) => {
+        if (!currentPhoto()) return;
+        dragging = true;
+        startX = e.clientX;
+        currentX = 0;
+        card.classList.add('dragging');
+        card.setPointerCapture(e.pointerId);
+      });
+
+      card.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        currentX = e.clientX - startX;
+        const rot = currentX * 0.04;
+        card.style.transform = `translateX(${currentX}px) rotate(${rot}deg)`;
+        const ratio = Math.min(1, Math.abs(currentX) / 110);
+        keepStamp.style.opacity = currentX > 0 ? ratio : 0;
+        delStamp.style.opacity = currentX < 0 ? ratio : 0;
+      });
+
+      const finishDrag = () => {
+        if (!dragging) return;
+        dragging = false;
+        card.classList.remove('dragging');
+        keepStamp.style.opacity = 0;
+        delStamp.style.opacity = 0;
+        if (currentX > 95) {
+          card.style.transform = 'translateX(420px) rotate(16deg)';
+          setTimeout(() => { card.style.transform = ''; decide('keep'); }, 120);
+        } else if (currentX < -95) {
+          card.style.transform = 'translateX(-420px) rotate(-16deg)';
+          setTimeout(() => { card.style.transform = ''; decide('delete'); }, 120);
+        } else {
+          card.style.transform = '';
+        }
+      };
+
+      card.addEventListener('pointerup', finishDrag);
+      card.addEventListener('pointercancel', finishDrag);
+    }
+
     function render() {
+      const card = document.getElementById('swipeCard');
+      card.style.transform = '';
       const photo = currentPhoto();
       const img = document.getElementById('photo');
       if (photo) {
@@ -255,17 +390,18 @@
         if (src) img.src = src;
         else img.removeAttribute('src');
         document.getElementById('caption').textContent = `[${photo.folder}] ${photo.name} (${photo.sizeMB} MB)`;
-        document.getElementById('progress').textContent = `${queue.length} left`;
+        document.getElementById('progress').textContent = `${queue.length} in stack`;
         document.getElementById('delBtn').disabled = false;
         document.getElementById('keepBtn').disabled = false;
       } else {
         img.removeAttribute('src');
-        document.getElementById('caption').textContent = 'No more unreviewed photos in gallery';
+        document.getElementById('caption').textContent = 'Caught up on unreviewed photos';
         document.getElementById('progress').textContent = '0 left';
         document.getElementById('delBtn').disabled = true;
         document.getElementById('keepBtn').disabled = true;
       }
       document.getElementById('undoBtn').disabled = history.length === 0;
+      document.getElementById('statsPill').textContent = `${keptIds.size} kept`;
 
       const cartArr = Array.from(cart.values());
       document.getElementById('cartBadge').textContent = `Cart: ${cartArr.length}`;
@@ -278,8 +414,9 @@
         : '<div style="font-size:13px;color:#8e8e9a;">Cart is empty.</div>';
     }
 
+    setupSwipe();
     render();
-    if (window.SwipeCleanNative) loadNextBatch(150);
+    if (nativeBridge()) startLiveStream();
   </script>
 </body>
 </html>
