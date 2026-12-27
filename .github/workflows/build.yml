@@ -46,191 +46,178 @@ jobs:
 
       - name: Add Android media permissions
         run: |
-          python3 - << 'PY'
-          from pathlib import Path
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          text = manifest.read_text()
-          perms = [
-              '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
-              '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'
-          ]
-          anchor = '<application'
-          if anchor in text and 'READ_MEDIA_IMAGES' not in text:
-              text = text.replace(anchor, "\n    ".join(perms) + "\n\n    " + anchor, 1)
-              manifest.write_text(text)
-          PY
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "READ_MEDIA_IMAGES" "$MANIFEST"; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n\n    <application|' "$MANIFEST"
+          fi
 
-      - name: Inject safe MediaStore bridge into MainActivity
+      - name: Add native MediaStore bridge
         run: |
-          python3 - << 'PY'
-          from pathlib import Path
-          pkg_dir = Path("android/app/src/main/java/com/sarvesh/swipeclean")
-          pkg_dir.mkdir(parents=True, exist_ok=True)
-          main_java = pkg_dir / "MainActivity.java"
-          bridge_java = pkg_dir / "SwipeCleanBridge.java"
+          PKG_DIR="android/app/src/main/java/com/sarvesh/swipeclean"
+          mkdir -p "$PKG_DIR"
+          cat << 'JAVAEOF' > "$PKG_DIR/SwipeCleanBridge.java"
+          package com.sarvesh.swipeclean;
 
-          bridge_java.write_text("""package com.sarvesh.swipeclean;
+          import android.app.Activity;
+          import android.app.PendingIntent;
+          import android.content.ContentResolver;
+          import android.content.ContentUris;
+          import android.content.IntentSender;
+          import android.content.pm.PackageManager;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.provider.MediaStore;
+          import android.webkit.JavascriptInterface;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.util.ArrayList;
+          import java.util.List;
 
-import android.app.Activity;
-import android.app.PendingIntent;
-import android.content.ContentResolver;
-import android.content.ContentUris;
-import android.content.IntentSender;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
-import android.net.Uri;
-import android.os.Build;
-import android.provider.MediaStore;
-import android.webkit.JavascriptInterface;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
-import org.json.JSONArray;
-import org.json.JSONObject;
-import java.util.ArrayList;
-import java.util.List;
+          public class SwipeCleanBridge {
+              private final Activity activity;
+              private final Runnable onPermissionGranted;
 
-public class SwipeCleanBridge {
-    private final Activity activity;
-    private final Runnable onPermissionGranted;
+              public SwipeCleanBridge(Activity activity, Runnable onPermissionGranted) {
+                  this.activity = activity;
+                  this.onPermissionGranted = onPermissionGranted;
+              }
 
-    public SwipeCleanBridge(Activity activity, Runnable onPermissionGranted) {
-        this.activity = activity;
-        this.onPermissionGranted = onPermissionGranted;
-    }
+              @JavascriptInterface
+              public void requestPhotoPermission() {
+                  final String perm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                      ? android.Manifest.permission.READ_MEDIA_IMAGES
+                      : android.Manifest.permission.READ_EXTERNAL_STORAGE;
+                  activity.runOnUiThread(() -> {
+                      if (ContextCompat.checkSelfPermission(activity, perm) == PackageManager.PERMISSION_GRANTED) {
+                          if (onPermissionGranted != null) onPermissionGranted.run();
+                          return;
+                      }
+                      ActivityCompat.requestPermissions(activity, new String[]{perm}, 1001);
+                  });
+              }
 
-    @JavascriptInterface
-    public void requestPhotoPermission() {
-        final String perm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-            ? android.Manifest.permission.READ_MEDIA_IMAGES
-            : android.Manifest.permission.READ_EXTERNAL_STORAGE;
-        activity.runOnUiThread(() -> {
-            if (ContextCompat.checkSelfPermission(activity, perm) == PackageManager.PERMISSION_GRANTED) {
-                if (onPermissionGranted != null) onPermissionGranted.run();
-                return;
-            }
-            ActivityCompat.requestPermissions(activity, new String[]{perm}, 1001);
-        });
-    }
+              @JavascriptInterface
+              public String listAllPhotos(int limit) {
+                  JSONArray arr = new JSONArray();
+                  ContentResolver resolver = activity.getContentResolver();
+                  Uri collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                  String[] projection = {
+                      MediaStore.Images.Media._ID,
+                      MediaStore.Images.Media.DISPLAY_NAME,
+                      MediaStore.Images.Media.SIZE,
+                      MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+                  };
+                  String sortOrder = MediaStore.Images.Media.DATE_ADDED + " DESC";
+                  try (Cursor cursor = resolver.query(collection, projection, null, null, sortOrder)) {
+                      if (cursor == null) return "[]";
+                      int idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
+                      int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
+                      int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE);
+                      int bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME);
+                      int count = 0;
+                      while (cursor.moveToNext() && count < limit) {
+                          long id = cursor.getLong(idCol);
+                          Uri contentUri = ContentUris.withAppendedId(collection, id);
+                          JSONObject obj = new JSONObject();
+                          obj.put("id", String.valueOf(id));
+                          obj.put("uri", contentUri.toString());
+                          String name = cursor.getString(nameCol);
+                          String bucket = cursor.getString(bucketCol);
+                          obj.put("name", name != null ? name : ("IMG_" + id));
+                          obj.put("folder", bucket != null ? bucket : "Device");
+                          obj.put("sizeBytes", cursor.getLong(sizeCol));
+                          arr.put(obj);
+                          count++;
+                      }
+                  } catch (Exception e) {
+                      return "[]";
+                  }
+                  return arr.toString();
+              }
 
-    @JavascriptInterface
-    public String listAllPhotos(int limit) {
-        JSONArray arr = new JSONArray();
-        ContentResolver resolver = activity.getContentResolver();
-        Uri collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        String[] projection = {
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME
-        };
-        String sortOrder = MediaStore.Images.Media.DATE_ADDED + " DESC";
-        try (Cursor cursor = resolver.query(collection, projection, null, null, sortOrder)) {
-            if (cursor == null) return "[]";
-            int idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
-            int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
-            int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE);
-            int bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME);
-            int count = 0;
-            while (cursor.moveToNext() && count < limit) {
-                long id = cursor.getLong(idCol);
-                Uri contentUri = ContentUris.withAppendedId(collection, id);
-                JSONObject obj = new JSONObject();
-                obj.put("id", String.valueOf(id));
-                obj.put("uri", contentUri.toString());
-                String name = cursor.getString(nameCol);
-                String bucket = cursor.getString(bucketCol);
-                obj.put("name", name != null ? name : ("IMG_" + id));
-                obj.put("folder", bucket != null ? bucket : "Device");
-                obj.put("sizeBytes", cursor.getLong(sizeCol));
-                arr.put(obj);
-                count++;
-            }
-        } catch (Exception e) {
-            return "[]";
-        }
-        return arr.toString();
-    }
+              @JavascriptInterface
+              public String deletePhotos(String idsJson) {
+                  ContentResolver resolver = activity.getContentResolver();
+                  List<Uri> uris = new ArrayList<>();
+                  int deleted = 0;
+                  try {
+                      JSONArray arr = new JSONArray(idsJson);
+                      for (int i = 0; i < arr.length(); i++) {
+                          long id = Long.parseLong(arr.getString(i));
+                          Uri uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
+                          uris.add(uri);
+                          try {
+                              deleted += resolver.delete(uri, null, null);
+                          } catch (SecurityException ignored) {
+                          }
+                      }
+                      if (deleted < uris.size() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                          PendingIntent pi = MediaStore.createDeleteRequest(resolver, uris);
+                          IntentSender sender = pi.getIntentSender();
+                          activity.runOnUiThread(() -> {
+                              try {
+                                  activity.startIntentSenderForResult(sender, 2002, null, 0, 0, 0);
+                              } catch (Exception ignored) {
+                              }
+                          });
+                          return "PENDING_CONFIRM:" + uris.size();
+                      }
+                  } catch (Exception e) {
+                      return "ERR:" + e.getMessage();
+                  }
+                  return "DELETED:" + deleted;
+              }
+          }
+          JAVAEOF
 
-    @JavascriptInterface
-    public String deletePhotos(String idsJson) {
-        ContentResolver resolver = activity.getContentResolver();
-        List<Uri> uris = new ArrayList<>();
-        int deleted = 0;
-        try {
-            JSONArray arr = new JSONArray(idsJson);
-            for (int i = 0; i < arr.length(); i++) {
-                long id = Long.parseLong(arr.getString(i));
-                Uri uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
-                uris.add(uri);
-                try {
-                    deleted += resolver.delete(uri, null, null);
-                } catch (SecurityException ignored) {
-                }
-            }
-            if (deleted < uris.size() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                PendingIntent pi = MediaStore.createDeleteRequest(resolver, uris);
-                IntentSender sender = pi.getIntentSender();
-                activity.runOnUiThread(() -> {
-                    try {
-                        activity.startIntentSenderForResult(sender, 2002, null, 0, 0, 0);
-                    } catch (Exception ignored) {
-                    }
-                });
-                return "PENDING_CONFIRM:" + uris.size();
-            }
-        } catch (Exception e) {
-            return "ERR:" + e.getMessage();
-        }
-        return "DELETED:" + deleted;
-    }
-}
-""")
+          cat << 'JAVAEOF' > "$PKG_DIR/MainActivity.java"
+          package com.sarvesh.swipeclean;
 
-          main_java.write_text("""package com.sarvesh.swipeclean;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import com.getcapacitor.BridgeActivity;
 
-import android.os.Bundle;
-import android.webkit.WebView;
-import com.getcapacitor.BridgeActivity;
+          public class MainActivity extends BridgeActivity {
+              private boolean bridgeAttached = false;
 
-public class MainActivity extends BridgeActivity {
-    private boolean bridgeAttached = false;
+              @Override
+              public void onStart() {
+                  super.onStart();
+                  attachBridgeOnce();
+              }
 
-    @Override
-    public void onStart() {
-        super.onStart();
-        attachBridgeOnce();
-    }
+              private void attachBridgeOnce() {
+                  if (bridgeAttached || getBridge() == null) return;
+                  WebView webView = getBridge().getWebView();
+                  if (webView == null) return;
+                  webView.getSettings().setAllowContentAccess(true);
+                  webView.addJavascriptInterface(
+                      new SwipeCleanBridge(this, () -> webView.post(() ->
+                          webView.evaluateJavascript("window.onNativePermissionGranted && window.onNativePermissionGranted()", null)
+                      )),
+                      "SwipeCleanNative"
+                  );
+                  bridgeAttached = true;
+              }
 
-    private void attachBridgeOnce() {
-        if (bridgeAttached || getBridge() == null) return;
-        WebView webView = getBridge().getWebView();
-        if (webView == null) return;
-        webView.getSettings().setAllowContentAccess(true);
-        webView.addJavascriptInterface(
-            new SwipeCleanBridge(this, () -> webView.post(() ->
-                webView.evaluateJavascript("window.onNativePermissionGranted && window.onNativePermissionGranted()", null)
-            )),
-            "SwipeCleanNative"
-        );
-        bridgeAttached = true;
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 1001 && grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            attachBridgeOnce();
-            if (getBridge() != null && getBridge().getWebView() != null) {
-                WebView webView = getBridge().getWebView();
-                webView.post(() ->
-                    webView.evaluateJavascript("window.onNativePermissionGranted && window.onNativePermissionGranted()", null)
-                );
-            }
-        }
-    }
-}
-""")
-          PY
+              @Override
+              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == 1001 && grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                      attachBridgeOnce();
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          WebView webView = getBridge().getWebView();
+                          webView.post(() ->
+                              webView.evaluateJavascript("window.onNativePermissionGranted && window.onNativePermissionGranted()", null)
+                          );
+                      }
+                  }
+              }
+          }
+          JAVAEOF
 
       - name: Force Java 17 in Android build
         run: |
