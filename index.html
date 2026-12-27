@@ -34,8 +34,7 @@
     <div class="top">
       <h2 style="margin:0;">SwipeClean</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="pill" onclick="loadAllPhotos(150)">Load Batch</button>
-        <button class="pill" onclick="resetKept()">Reset Kept</button>
+        <button class="pill" onclick="loadNextBatch(150)">Next Batch</button>
         <span class="pill" id="cartBadge">Cart: 0</span>
       </div>
     </div>
@@ -70,26 +69,42 @@
   </div>
 
   <script>
-    const STORAGE_KEY = 'swipeclean_kept_ids_v1';
+    const KEPT_KEY = 'swipeclean_kept_ids_v1';
+    const OFFSET_KEY = 'swipeclean_cursor_offset_v1';
     const fallbackPhotos = [
       { id: 's1', name: 'Sample-1.jpg', folder: 'Demo', src: 'https://picsum.photos/seed/wa1/600/400', sizeMB: 1.4, native: false }
     ];
 
-    let keptIds = new Set(JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'));
+    let cursorOffset = Number(localStorage.getItem(OFFSET_KEY) || '0') || 0;
     let queue = [...fallbackPhotos];
     const cart = new Map();
     const history = [];
     const thumbCache = new Map();
 
-    function saveKept() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(keptIds)));
+    function loadKeptSet() {
+      const native = window.SwipeCleanNative;
+      if (native && native.getKeptIds) {
+        try {
+          return new Set(JSON.parse(native.getKeptIds() || '[]').map(String));
+        } catch (_) {}
+      }
+      return new Set(JSON.parse(localStorage.getItem(KEPT_KEY) || '[]').map(String));
     }
 
-    function resetKept() {
-      keptIds.clear();
-      saveKept();
-      setStatus('Cleared saved Kept history.');
-      if (window.SwipeCleanNative) pullFromNative(150);
+    let keptIds = loadKeptSet();
+
+    function persistKept(id, remove = false) {
+      const sid = String(id);
+      const native = window.SwipeCleanNative;
+      if (native && native.markKept) native.markKept(sid, !!remove);
+      if (remove) keptIds.delete(sid);
+      else keptIds.add(sid);
+      localStorage.setItem(KEPT_KEY, JSON.stringify(Array.from(keptIds)));
+    }
+
+    function saveOffset(val) {
+      cursorOffset = Math.max(0, Number(val) || 0);
+      localStorage.setItem(OFFSET_KEY, String(cursorOffset));
     }
 
     function setStatus(msg) { document.getElementById('status').textContent = msg; }
@@ -110,48 +125,72 @@
       return '';
     }
 
-    function loadAllPhotos(limit = 150) {
+    function fetchSlice(limit, offset) {
+      const native = window.SwipeCleanNative;
+      if (!native) return [];
+      if (native.listAllPhotos.length >= 2) {
+        return JSON.parse(native.listAllPhotos(limit, offset) || '[]');
+      }
+      const all = JSON.parse(native.listAllPhotos(limit + offset) || '[]');
+      return all.slice(offset, offset + limit);
+    }
+
+    function loadNextBatch(limit = 150) {
       const native = window.SwipeCleanNative;
       if (!native) {
         setStatus('Preview mode: native bridge not detected.');
         return;
       }
       native.requestPhotoPermission();
-      pullFromNative(limit);
+      pullFromNative(limit, false);
     }
 
-    function pullFromNative(limit = 150) {
+    function pullFromNative(limit = 150, keepCurrentOffset = true) {
       const native = window.SwipeCleanNative;
       if (!native) return;
       try {
-        const raw = native.listAllPhotos(limit);
-        const rows = JSON.parse(raw || '[]');
-        if (!rows.length) {
+        keptIds = loadKeptSet();
+        let offset = keepCurrentOffset ? cursorOffset : cursorOffset;
+        let collected = [];
+        let pagesScanned = 0;
+
+        while (collected.length < limit && pagesScanned < 20) {
+          const rows = fetchSlice(limit, offset);
+          if (!rows.length) break;
+          const unreviewed = rows.filter(r => !keptIds.has(String(r.id)));
+          collected = collected.concat(unreviewed);
+          offset += rows.length;
+          pagesScanned++;
+          if (rows.length < limit) break;
+        }
+
+        if (!collected.length && pagesScanned === 0) {
           setStatus('Permission requested or 0 images found.');
           return;
         }
-        const filtered = rows.filter(r => !keptIds.has(String(r.id)));
-        queue = filtered.map(r => ({
+
+        queue = collected.slice(0, limit).map(r => ({
           id: String(r.id),
           name: r.name,
           folder: r.folder,
           sizeMB: Number(((r.sizeBytes || 0) / (1024 * 1024)).toFixed(1)),
           native: true
         }));
+        saveOffset(offset);
         cart.clear();
         history.length = 0;
         thumbCache.clear();
-        setStatus(`Loaded ${queue.length} unreviewed photos (${keptIds.size} kept skipped).`);
+        setStatus(`Showing ${queue.length} unreviewed photos (${keptIds.size} kept skipped, cursor ${cursorOffset}).`);
         render();
       } catch (e) {
         setStatus('Failed reading MediaStore: ' + e.message);
       }
     }
 
-    window.onNativePermissionGranted = () => pullFromNative(150);
+    window.onNativePermissionGranted = () => pullFromNative(150, true);
     window.onNativeDeleteFinished = () => {
       setStatus('Delete finished—refreshing unreviewed queue...');
-      pullFromNative(150);
+      pullFromNative(150, true);
     };
 
     function decide(action) {
@@ -159,12 +198,8 @@
       if (!photo) return;
       queue.shift();
       history.push({ action, photo });
-      if (action === 'delete') {
-        cart.set(photo.id, photo);
-      } else {
-        keptIds.add(photo.id);
-        saveKept();
-      }
+      if (action === 'delete') cart.set(photo.id, photo);
+      else persistKept(photo.id, false);
       setStatus(`${action === 'delete' ? 'Queued' : 'Kept'} ${photo.name}`);
       render();
     }
@@ -172,12 +207,8 @@
     function undo() {
       const last = history.pop();
       if (!last) return;
-      if (last.action === 'delete') {
-        cart.delete(last.photo.id);
-      } else {
-        keptIds.delete(last.photo.id);
-        saveKept();
-      }
+      if (last.action === 'delete') cart.delete(last.photo.id);
+      else persistKept(last.photo.id, true);
       queue.unshift(last.photo);
       render();
     }
@@ -229,7 +260,7 @@
         document.getElementById('keepBtn').disabled = false;
       } else {
         img.removeAttribute('src');
-        document.getElementById('caption').textContent = 'Batch complete — tap Load Batch or Reset Kept';
+        document.getElementById('caption').textContent = 'No more unreviewed photos in gallery';
         document.getElementById('progress').textContent = '0 left';
         document.getElementById('delBtn').disabled = true;
         document.getElementById('keepBtn').disabled = true;
@@ -248,7 +279,7 @@
     }
 
     render();
-    if (window.SwipeCleanNative) loadAllPhotos(150);
+    if (window.SwipeCleanNative) loadNextBatch(150);
   </script>
 </body>
 </html>
