@@ -23,14 +23,31 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Verify index.html exists
+        run: test -f index.html && ls -lh index.html
+
       - name: Install Capacitor CLI
-        run: npm init -y && npm install @capacitor/core @capacitor/cli @capacitor/android
+        run: npm init -y && npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
 
       - name: Prepare web assets
         run: mkdir -p www && cp index.html www/index.html
 
-      - name: Initialize and sync Android
-        run: npx cap init SwipeClean com.sarvesh.swipeclean --web-dir=www && npx cap add android && npx cap sync android
+      - name: Create capacitor config and Android project
+        run: |
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.sarvesh.swipeclean",
+            "appName": "SwipeClean",
+            "webDir": "www"
+          }
+          EOF
+          npx cap add android
+          npx cap sync android
+
+      - name: Force Java 17 in Android build
+        run: |
+          find android -name "build.gradle" -exec sed -i 's/JavaVersion.VERSION_21/JavaVersion.VERSION_17/g' {} +
+          echo "org.gradle.java.home=/usr/lib/jvm/temurin-17-jdk-amd64" >> android/gradle.properties
 
       - name: Build debug APK
         run: cd android && ./gradlew assembleDebug
