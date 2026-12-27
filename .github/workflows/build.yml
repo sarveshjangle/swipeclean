@@ -63,6 +63,7 @@ jobs:
           import android.content.ContentResolver;
           import android.content.ContentUris;
           import android.content.IntentSender;
+          import android.content.SharedPreferences;
           import android.content.pm.PackageManager;
           import android.database.Cursor;
           import android.graphics.Bitmap;
@@ -80,7 +81,9 @@ jobs:
           import java.io.ByteArrayOutputStream;
           import java.io.InputStream;
           import java.util.ArrayList;
+          import java.util.HashSet;
           import java.util.List;
+          import java.util.Set;
 
           public class SwipeCleanBridge {
               private final Activity activity;
@@ -133,6 +136,11 @@ jobs:
 
               @JavascriptInterface
               public String listAllPhotos(int limit) {
+                  return listAllPhotos(limit, 0);
+              }
+
+              @JavascriptInterface
+              public String listAllPhotos(int limit, int offset) {
                   JSONArray arr = new JSONArray();
                   ContentResolver resolver = activity.getContentResolver();
                   Uri collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
@@ -149,8 +157,10 @@ jobs:
                       int nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME);
                       int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE);
                       int bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME);
-                      int count = 0;
-                      while (cursor.moveToNext() && count < limit) {
+                      int index = 0;
+                      int added = 0;
+                      while (cursor.moveToNext() && added < limit) {
+                          if (index++ < offset) continue;
                           long id = cursor.getLong(idCol);
                           JSONObject obj = new JSONObject();
                           obj.put("id", String.valueOf(id));
@@ -160,12 +170,28 @@ jobs:
                           obj.put("folder", bucket != null ? bucket : "Device");
                           obj.put("sizeBytes", cursor.getLong(sizeCol));
                           arr.put(obj);
-                          count++;
+                          added++;
                       }
                   } catch (Exception e) {
                       return "[]";
                   }
                   return arr.toString();
+              }
+
+              @JavascriptInterface
+              public void markKept(String id, boolean remove) {
+                  SharedPreferences prefs = activity.getSharedPreferences("SwipeCleanPrefs", Activity.MODE_PRIVATE);
+                  Set<String> set = new HashSet<>(prefs.getStringSet("kept_ids", new HashSet<>()));
+                  if (remove) set.remove(id);
+                  else set.add(id);
+                  prefs.edit().putStringSet("kept_ids", set).apply();
+              }
+
+              @JavascriptInterface
+              public String getKeptIds() {
+                  SharedPreferences prefs = activity.getSharedPreferences("SwipeCleanPrefs", Activity.MODE_PRIVATE);
+                  Set<String> set = prefs.getStringSet("kept_ids", new HashSet<>());
+                  return new JSONArray(set).toString();
               }
 
               @JavascriptInterface
