@@ -26,8 +26,8 @@ jobs:
       - name: Verify index.html exists
         run: test -f index.html && ls -lh index.html
 
-      - name: Install Capacitor CLI
-        run: npm init -y && npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+      - name: Install Capacitor CLI and Filesystem
+        run: npm init -y && npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6
 
       - name: Prepare web assets
         run: mkdir -p www && cp index.html www/index.html
@@ -43,6 +43,23 @@ jobs:
           EOF
           npx cap add android
           npx cap sync android
+
+      - name: Add Android media permissions
+        run: |
+          python3 - << 'PY'
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text()
+          perms = [
+              '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
+              '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />'
+          ]
+          anchor = '<application'
+          if anchor in text and 'READ_MEDIA_IMAGES' not in text:
+              text = text.replace(anchor, "\n    ".join(perms) + "\n\n    " + anchor, 1)
+              manifest.write_text(text)
+          PY
 
       - name: Force Java 17 in Android build
         run: |
